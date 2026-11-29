@@ -875,6 +875,19 @@ app.get("/api/instagram", metaLimiter, async (req, res) => {
   const urlType        = isProfileUrl ? "PROFILE" : isPostUrl ? "POST" : isReelUrl ? "REEL" : isHighlightUrl ? "HIGHLIGHT" : isStoryUrl ? "STORY" : "UNKNOWN";
   log("IG", `URL type: ${urlType}`);
 
+  // Direct /stories/{username}/{id} links always 429 at /accounts/login/ for anonymous
+  // requests — confirmed in production logs across dozens of distinct story URLs with
+  // zero successes. (Highlight share links at /s/... are NOT covered by this check —
+  // those sometimes resolve via OG-scrape before hitting the login wall.) Fail fast
+  // instead of burning a 15-60s yt-dlp call plus the OG-scrape redirect chain on
+  // something that structurally can never succeed — under the story-request volume seen
+  // in production, that wasted work was starving real Reel/Post/Profile requests of the
+  // single free instance's capacity.
+  if (isStoryUrl) {
+    log("IG", `Rejecting STORY fast (unauthenticated stories always fail at login wall): ${cleanUrl}`);
+    return res.status(404).json({ error: "Stories can't be downloaded without being logged into Instagram. Try a Reel, Post, or Profile link instead." });
+  }
+
   // Cache hit
   const cached = metaCacheGet(cleanUrl);
   if (cached) {
