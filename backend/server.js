@@ -1039,12 +1039,34 @@ function streamYtdlp(args, res, filename, contentType, logTag) {
 // intermediates yt-dlp occasionally leaves behind). Shared by /api/youtube/download and
 // the Instagram video branch of /api/instagram/download — both need it because YouTube
 // and Instagram alike now frequently only expose split DASH streams above ~720p.
+// Each merge holds a full video-only + audio-only + muxed-output file on disk at once
+// (sometimes 3x the final size) and runs yt-dlp+ffmpeg as child processes — on Render's
+// free tier (512MB RAM / 2GB disk) a handful of these at the same time is what was
+// causing the "ran out of memory" / "/tmp exceeded 2GB" instance kills. Cap concurrency
+// instead of letting them pile up; reject the overflow with a 503 so callers can retry
+// rather than taking the whole instance down.
+const MAX_CONCURRENT_MERGES = 2;
+let activeMerges = 0;
+
 function mergeDownloadYtdlp(args, res, tempId, tempOut, filename, contentType, logTag) {
+  if (activeMerges >= MAX_CONCURRENT_MERGES) {
+    logErr(logTag, `rejected: ${activeMerges} merges already running`);
+    return res.status(503).json({ error: "Server is busy processing other downloads. Please try again in a few seconds." });
+  }
+  activeMerges++;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    activeMerges--;
+  };
+
   const child = spawn(YTDLP_PATH, args);
   let stderrTail = "";
   child.stderr.on("data", (d) => { stderrTail = (stderrTail + d.toString()).slice(-4000); });
 
   const cleanupTemp = () => {
+    release();
     fs.readdir(os.tmpdir(), (err, files) => {
       if (err) return;
       for (const f of files) {
@@ -1388,6 +1410,16 @@ app.get("/api/youtube/audio", downloadLimiter, (req, res) => {
 });
 
 // ---------- Start server ----------
+// Sweep any ig_*/yt_* merge leftovers from a prior crash (e.g. the whole process got
+// OOM-killed mid-merge, so mergeDownloadYtdlp's own cleanup never ran) before they can
+// add to the next run's disk usage.
+fs.readdir(os.tmpdir(), (err, files) => {
+  if (err) return;
+  for (const f of files) {
+    if (f.startsWith("ig_") || f.startsWith("yt_")) fs.unlink(path.join(os.tmpdir(), f), () => {});
+  }
+});
+
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`✅ InstantSaver backend: http://localhost:${PORT}`);
   console.log(`🔗 Health: http://localhost:${PORT}/health`);
