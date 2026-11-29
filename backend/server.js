@@ -1107,11 +1107,6 @@ function mergeDownloadYtdlp(args, res, tempId, tempOut, filename, contentType, l
   const child = spawn(YTDLP_PATH, args);
   let stderrTail = "";
   child.stderr.on("data", (d) => { stderrTail = (stderrTail + d.toString()).slice(-4000); });
-  // yt-dlp's own "[info] ...: Downloading N format(s): <ids>" line goes to stdout, not
-  // stderr — safe to capture here since this function writes media to a real file
-  // (tempOut via -o), unlike streamYtdlp where stdout IS the media data.
-  let stdoutTail = "";
-  child.stdout.on("data", (d) => { stdoutTail = (stdoutTail + d.toString()).slice(-4000); });
 
   const cleanupTemp = () => {
     release();
@@ -1139,16 +1134,6 @@ function mergeDownloadYtdlp(args, res, tempId, tempOut, filename, contentType, l
       return;
     }
     const stat = fs.statSync(tempOut);
-    // TEMPORARY DIAGNOSTIC — remove once the production-only no-audio-on-download
-    // mystery for certain Instagram reels is resolved. yt-dlp's own
-    // "Downloading N format(s): <ids>" line goes to stdout, not stderr — check both.
-    // Free — no extra process spawned, unlike an earlier version of this diagnostic
-    // that ran a second yt-dlp call and itself got starved under load instead of
-    // producing useful data.
-    const formatLines = (stdoutTail + "\n" + stderrTail)
-      .split("\n")
-      .filter(l => /downloading \d+ format|merging formats/i.test(l));
-    log(logTag, `merge format signal: ${formatLines.length ? formatLines.join(" | ") : "(no format-count line found)"}`);
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.setHeader("Content-Type", contentType);
     res.setHeader("Content-Length", stat.size);
