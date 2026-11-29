@@ -85,6 +85,18 @@ const metaLimiter     = rateLimiter(30,  60_000, "Too many lookups. Please wait 
 const downloadLimiter = rateLimiter(15,  60_000, "Too many downloads. Please wait 1 minute.");
 const dpLimiter       = rateLimiter(20,  60_000, "Too many profile requests. Please wait 1 minute.");
 
+// Story/highlight/share-link requests were the dominant source of production load (see
+// the STORY fast-fail in /api/instagram) — a flood of distinct usernames hitting these
+// paths back-to-back looks like automated enumeration, not real users browsing one
+// account's stories. Give this shape of request its own much tighter per-IP budget,
+// keyed separately from metaLimiter, so it can't eat the general lookup budget that
+// legitimate Reel/Post/Profile requests share, and so it stays capped even for the
+// HIGHLIGHT/share-link subtypes that aren't rejected outright because they sometimes
+// resolve via OG-scrape.
+function storyBudgetOk(ip) {
+  return _rlCheck(`story:${ip}`, 5, 60_000);
+}
+
 // ---------- yt-dlp PATH ----------
 // Render (production) is Linux → "yt-dlp" (matches download-ytdlp.sh's output).
 // Local Windows dev → "yt-dlp.exe", so this only ever differs outside of prod.
@@ -872,8 +884,17 @@ app.get("/api/instagram", metaLimiter, async (req, res) => {
   const isReelUrl      = /\/reel\/[^/]+/.test(cleanUrl);
   const isHighlightUrl = isInstagramHighlightUrl(cleanUrl);
   const isStoryUrl     = /\/stories\//.test(cleanUrl);
+  const isShareLinkUrl = /\/s\//.test(cleanUrl);
   const urlType        = isProfileUrl ? "PROFILE" : isPostUrl ? "POST" : isReelUrl ? "REEL" : isHighlightUrl ? "HIGHLIGHT" : isStoryUrl ? "STORY" : "UNKNOWN";
   log("IG", `URL type: ${urlType}`);
+
+  if ((isStoryUrl || isHighlightUrl || isShareLinkUrl)) {
+    const clientIp = (req.headers["x-forwarded-for"] || req.ip || "").split(",")[0].trim();
+    if (!storyBudgetOk(clientIp)) {
+      logErr("IG", `Story-type rate limit hit for ${clientIp} (${urlType}): ${cleanUrl}`);
+      return res.status(429).json({ error: "Too many story/highlight requests. Please wait a minute and try again." });
+    }
+  }
 
   // Direct /stories/{username}/{id} links always 429 at /accounts/login/ for anonymous
   // requests — confirmed in production logs across dozens of distinct story URLs with
