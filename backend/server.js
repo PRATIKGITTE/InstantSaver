@@ -1192,6 +1192,27 @@ app.get("/api/instagram/download", downloadLimiter, (req, res) => {
     ];
     if (itemNumber) args.push("--playlist-items", String(itemNumber));
     args.push(url);
+
+    // TEMPORARY DIAGNOSTIC — remove once the production-only no-audio-on-download
+    // mystery for certain reels is resolved. Logs the raw format list yt-dlp actually
+    // received for this URL (format_id/vcodec/acodec/height) right before the merge
+    // runs, so Render's logs show exactly what was available to choose from instead of
+    // us guessing from outside. Best-effort: never blocks or fails the real download.
+    exec(
+      `"${YTDLP_PATH}" -J --no-warnings --socket-timeout 10 "${url.replace(/"/g, '\\"')}"`,
+      { timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
+      (dErr, dStdout) => {
+        try {
+          const raw = (dStdout || "").trim();
+          const j = JSON.parse(raw.slice(raw.indexOf("{")));
+          const list = (j.formats || []).map(f => `${f.format_id}:v=${f.vcodec ?? "undef"}:a=${f.acodec ?? "undef"}:h=${f.height ?? "?"}`);
+          log("IG-video-DEBUG", `formats for ${url}: [${list.join(", ")}]`);
+        } catch (e) {
+          log("IG-video-DEBUG", `format probe failed for ${url}: ${dErr ? dErr.message.split("\n")[0] : e.message}`);
+        }
+      }
+    );
+
     mergeDownloadYtdlp(args, res, tempId, tempOut, filename, "video/mp4", "IG-video");
   }
 });
