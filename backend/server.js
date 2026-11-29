@@ -784,6 +784,10 @@ function buildInstagramResponse(data, cleanUrl) {
       if (!isStub) {
         isVideo = !!(entry.vcodec && entry.vcodec !== "none");
         if (isVideo) {
+          // Instagram's progressive (muxed) renditions come back with vcodec/acodec
+          // undefined rather than "none" — only "none" means no audio/video, confirmed
+          // via ffprobe on a real post (format_id "1"/"2"/"3" carry a real audio stream
+          // despite yt-dlp showing their codecs as "unknown").
           const progressive = formats.filter(
             (f) => f.url && f.vcodec !== "none" && f.acodec !== "none"
           );
@@ -838,6 +842,11 @@ function buildInstagramResponse(data, cleanUrl) {
   let previewUrl = null;
 
   if (isVideo) {
+    // Instagram's own "progressive" (muxed video+audio) renditions come back from
+    // yt-dlp with vcodec/acodec left undefined rather than set to "none" — do NOT
+    // require a truthy codec string here (confirmed via ffprobe: format_id "1"/"2"/"3"
+    // on a real reel carry both a real h264 video stream AND a real aac audio stream,
+    // despite yt-dlp showing their codecs as "unknown"). Only "none" means no audio/video.
     const progressive = formats.filter(
       (f) => f.url && f.vcodec !== "none" && f.acodec !== "none" && (!f.height || f.height <= 720)
     );
